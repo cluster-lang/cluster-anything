@@ -1,0 +1,12 @@
+Cluster-Anything Notice & Attribution
+=====================================
+
+Portions of the AST analysis (Tree-sitter / OXC adapters), behavioral
+recording/diffing, and anti-cheat verification gates in this repository
+are adapted from `rust-anything` (v5.0.1), Copyright (c) 2026 Erkam Yaman,
+dual-licensed under the MIT License (LICENSE-MIT) or the Apache License,
+Version 2.0 (LICENSE-APACHE).
+
+All Cluster-specific retargeting, Cluster (`.cl`) code generation,
+`--shared` / `--clil` build pipelines, and pure-Cluster missing-module
+detection & publishing integration belong to Cluster Language Organization.

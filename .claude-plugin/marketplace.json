@@ -1,0 +1,14 @@
+{
+  "name": "rust-anything",
+  "owner": {
+    "name": "Erkam Yaman"
+  },
+  "description": "rust-anything: rewrite your app in Rust one piece at a time, and prove it still behaves the same.",
+  "plugins": [
+    {
+      "name": "rust-anything",
+      "source": "./plugin",
+      "description": "Rewrite your app in Rust, one piece at a time, checked against the original's recorded behavior at every step. Needs the rust-anything CLI on PATH (cargo install rust-anything)."
+    }
+  ]
+}

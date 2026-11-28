@@ -1,0 +1,11 @@
+target/
+bin/
+*.so
+__pycache__/
+*.pyc
+
+website/node_modules/
+website/dist/
+website/.void/
+website/.cloudflare/
+website/.wrangler/

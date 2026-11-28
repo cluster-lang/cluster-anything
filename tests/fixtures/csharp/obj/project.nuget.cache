@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "dgSpecHash": "4kcfiqv34vc=",
+  "success": true,
+  "projectFilePath": "/media/alamgir-zk/debian13-hdd/alamgir-zk/zk-company/cluster-lang-org/cluster-anything/tests/fixtures/csharp/Acme.Textkit.csproj",
+  "expectedPackageFiles": [
+    "/home/alamgir-zk/.nuget/packages/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg.sha512",
+    "/home/alamgir-zk/.nuget/packages/microsoft.netcore.app.ref/8.0.34/microsoft.netcore.app.ref.8.0.34.nupkg.sha512",
+    "/home/alamgir-zk/.nuget/packages/microsoft.aspnetcore.app.ref/8.0.34/microsoft.aspnetcore.app.ref.8.0.34.nupkg.sha512"
+  ],
+  "logs": []
+}
