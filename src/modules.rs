@@ -347,16 +347,18 @@ pub fn map_to_std(raw: &str, std_mods: &BTreeSet<String>) -> Option<String> {
     let lower = raw.trim().to_ascii_lowercase();
     let short = lower.split(['/', '.']).next().unwrap_or(&lower);
     let candidate = match lower.as_str() {
-        "json" | "ujson" | "orjson" | "simplejson" | "json5" | "serde_json"
+        "json" | "ujson" | "orjson" | "simplejson" | "json5" | "serde" | "serde_json"
         | "encoding/json" | "superjson" => Some("json"),
         "yaml" | "pyyaml" | "ruamel.yaml" | "js-yaml" | "gopkg.in/yaml.v3" => Some("yaml"),
         "requests" | "httpx" | "aiohttp" | "urllib" | "urllib3" | "http" | "flask"
         | "fastapi" | "express" | "fastify" | "hono" | "h3" | "koa" | "axios" | "ofetch"
-        | "undici" | "ky" | "node-fetch" | "net/http" => Some("http"),
+        | "undici" | "ky" | "node-fetch" | "net/http" | "ureq" | "reqwest" | "hyper"
+        | "axum" => Some("http"),
         "http2" | "h2" => Some("http2"),
-        "ssl" | "tls" | "certifi" | "openssl" => Some("tls"),
+        "ssl" | "tls" | "certifi" | "openssl" | "rustls" => Some("tls"),
         "hashlib" | "hmac" | "secrets" | "cryptography" | "pycryptodome" | "crypto"
-        | "jsonwebtoken" | "jose" | "bcrypt" | "argon2" | "sodium" => Some("crypto"),
+        | "jsonwebtoken" | "jose" | "bcrypt" | "argon2" | "sodium" | "sha2" | "ring"
+        | "rcgen" => Some("crypto"),
         "sqlite3" | "better-sqlite3" | "psycopg2" | "sqlalchemy" | "database/sql" => Some("sql"),
         "numpy" | "scipy" => Some("ndarray"),
         "torch" | "tensorflow" | "jax" | "safetensors" => Some("tensor"),
@@ -366,9 +368,11 @@ pub fn map_to_std(raw: &str, std_mods: &BTreeSet<String>) -> Option<String> {
         "pillow" | "pil" | "sharp" | "jimp" | "cv2" | "image" => Some("image"),
         "struct" | "binascii" | "msgpack" | "zlib" | "gzip" | "tarfile" => Some("binpack"),
         "os" | "sys" | "pathlib" | "shutil" | "tempfile" | "glob" | "subprocess"
-        | "platform" | "signal" | "fs-extra" | "pathe" | "upath" | "dotenv" => Some("sysutil"),
-        "re" | "regex" | "textwrap" | "difflib" | "string" | "strings" | "picocolors"
-        | "chalk" => Some("strbuf"),
+        | "platform" | "signal" | "fs-extra" | "pathe" | "upath" | "dotenv" | "libc"
+        | "nix" | "rustix" => Some("sysutil"),
+        "re" | "regex" | "regex-lite" | "textwrap" | "difflib" | "string" | "strings"
+        | "picocolors" | "chalk" => Some("strbuf"),
+        "sha1" | "digest" | "getrandom" => Some("crypto"),
         "socket" | "ws" | "websockets" => Some("net"),
         "threading" | "multiprocessing" | "concurrent" => Some("sync"),
         "tkinter" | "pygame" | "react" | "vue" | "svelte" => Some("ui"),
@@ -446,7 +450,7 @@ pub fn scan_repo(
     for d in &report.dependencies {
         *counts.entry(d.name.clone()).or_insert(0) += d.used_by.max(1);
     }
-    // Also collect explicit Python/TS non-builtin imports directly if analyze only had 1-file units.
+    // Also collect explicit Python/Rust non-builtin imports directly if analyze only had 1-file units.
     if report.language == Lang::Python {
         let ws = crate::lang::discover(Lang::Python, root)?;
         for f in &ws.files {
@@ -457,7 +461,6 @@ pub fn scan_repo(
                         continue;
                     }
                     let top = imp.specifier.split('.').next().unwrap_or(&imp.specifier);
-                    // Skip sibling local `.py` files
                     if root.join(format!("{top}.py")).exists()
                         || root.join(top).join("__init__.py").exists()
                     {
@@ -465,6 +468,13 @@ pub fn scan_repo(
                     }
                     counts.entry(top.to_string()).or_insert(1);
                 }
+            }
+        }
+    } else if report.language == Lang::Rust {
+        let ws = crate::lang::discover(Lang::Rust, root)?;
+        for pkg in &ws.packages {
+            for dep in &pkg.deps {
+                counts.entry(dep.clone()).or_insert(1);
             }
         }
     }

@@ -349,6 +349,7 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
                 .iter()
                 .any(|n| lower.contains(n))
         }
+        Lang::Rust => has(&["Regex::new", "RegexBuilder"]),
     }
 }
 

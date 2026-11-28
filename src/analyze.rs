@@ -96,6 +96,7 @@ impl Bridge {
             Lang::Php => Self::PhpFfi,
             Lang::Csharp => Self::DotnetFfi,
             Lang::Powershell => Self::PwshFfi,
+            Lang::Rust => Self::CAbi,
         }
     }
 }
