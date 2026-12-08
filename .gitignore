@@ -1,4 +1,4 @@
-# Keep repo pure Cluster (.cl + compiled CLI binaries) — ignore Rust/Cargo & build caches
+# Keep repo pure Cluster (.cl + compiled CLI binaries) — ignore Rust/Cargo, legacy rust-anything wrappers & build caches
 src/
 tests/
 *.rs
@@ -8,6 +8,10 @@ target/
 crates.toml
 hk.pkl
 mise.toml
+npm/
+directory/
+plugin/
+scripts/
 
 # Keep compiled binaries tracked in bin/
 bin/*
