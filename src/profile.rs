@@ -326,8 +326,8 @@ pub fn profile(root: &Path, command: &[String], lang: Option<Lang>) -> Result<Re
              and port the hot loops it shows"
         ),
         Lang::Ruby => no_waits(ruby(&root, command, &work)?),
-        Lang::C => bail!(
-            "`profile` runs TS/JS, Python, Go, Java and Ruby workloads; for C, use `perf record -g` \
+        Lang::C | Lang::Cpp => bail!(
+            "`profile` runs TS/JS, Python, Go, Java and Ruby workloads; for C/C++, use `perf record -g` \
              and port the hot loops it shows"
         ),
         Lang::Php => bail!(

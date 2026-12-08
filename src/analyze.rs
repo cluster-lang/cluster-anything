@@ -89,7 +89,7 @@ impl Bridge {
         match lang {
             Lang::Ts => Self::NapiRs,
             Lang::Python => Self::Pyo3,
-            Lang::C => Self::CAbi,
+            Lang::C | Lang::Cpp => Self::CAbi,
             Lang::Go => Self::Cgo,
             Lang::Ruby => Self::Fiddle,
             Lang::Java | Lang::Kotlin => Self::Jni,

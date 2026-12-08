@@ -140,7 +140,7 @@ fn raise_line(lang: Lang, lines: &[&str], range: Range<usize>) -> Option<usize> 
                 .unwrap_or(range.start)
             })
         }
-        Lang::C | Lang::Rust => None,
+        Lang::C | Lang::Cpp | Lang::Rust => None,
     }
 }
 

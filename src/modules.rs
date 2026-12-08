@@ -139,6 +139,10 @@ pub struct ModuleEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     pub used_by: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_symbols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_symbols: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -164,6 +168,18 @@ pub struct BuiltPackage {
     pub already_existed: bool,
     pub checked: bool,
     pub test_passed: bool,
+    #[serde(default)]
+    pub ai_synthesized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wired_into: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MissingTargetSpec {
+    pub raw_dep: String,
+    pub source_lang: Lang,
+    pub required_symbols: Vec<String>,
+    pub call_snippets: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -239,13 +255,60 @@ pub fn available_std_modules(std_dir: &Path) -> BTreeSet<String> {
     }
     // Always recognize the canonical pure-.cl std modules even if std_dir isn't mounted.
     for fallback in [
-        "ai", "alloc", "binpack", "clb", "cld", "clm", "cls", "clw", "crypto", "fs", "gguf",
-        "http", "http2", "image", "io", "json", "ndarray", "net", "result", "sql", "ssg",
-        "strbuf", "sync", "sysutil", "tensor", "tfevents", "tls", "ui", "x86_disasm", "yaml",
+        "actor", "ai", "alloc", "archive", "audio", "auth", "bigint", "binpack", "cap", "clb",
+        "cld", "clm", "cls", "cluster", "clw", "collections", "compress", "crdt", "crypto", "csv",
+        "dataframe", "fft", "fmath", "fs", "gfx", "gguf", "graph", "grpc", "http", "http2",
+        "image", "io", "iter", "json", "linalg", "ndarray", "net", "obs", "parse", "pg", "redis",
+        "regex", "replay", "result", "sat", "simd", "sql", "ssg", "stats", "stm", "strbuf", "sync",
+        "sys", "sysutil", "tensor", "tfevents", "tls", "ui", "x86_disasm", "yaml",
     ] {
         set.insert(fallback.to_string());
     }
     set
+}
+
+/// Extract exported `fn`, `model`, `enum`, `contract`, `trait` identifiers from a `.cl` file.
+pub fn extract_cl_exported_symbols(cl_file: &Path) -> BTreeSet<String> {
+    let mut syms = BTreeSet::new();
+    let Ok(src) = std::fs::read_to_string(cl_file) else {
+        return syms;
+    };
+    for line in src.lines() {
+        let t = line.trim_start();
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        for kw in ["fn ", "async fn ", "gpu fn ", "model ", "enum ", "contract ", "trait "] {
+            if let Some(rest) = t.strip_prefix(kw) {
+                let name = rest
+                    .split(['(', '[', ':', ' '])
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !name.is_empty() && !name.starts_with('_') {
+                    syms.insert(name.to_string());
+                }
+            }
+        }
+    }
+    syms
+}
+
+/// Collect exported symbols across all `.cl` files inside a package directory.
+pub fn package_exported_symbols(pkg_dir: &Path) -> BTreeSet<String> {
+    let mut syms = BTreeSet::new();
+    for sub in ["src", "."] {
+        let dir = pkg_dir.join(sub);
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "cl") {
+                    syms.extend(extract_cl_exported_symbols(&p));
+                }
+            }
+        }
+    }
+    syms
 }
 
 /// Sanitize a raw dependency name into a CPI package directory slug `cl-<slug>`.
@@ -359,19 +422,33 @@ pub fn map_to_std(raw: &str, std_mods: &BTreeSet<String>) -> Option<String> {
         "hashlib" | "hmac" | "secrets" | "cryptography" | "pycryptodome" | "crypto"
         | "jsonwebtoken" | "jose" | "bcrypt" | "argon2" | "sodium" | "sha2" | "ring"
         | "rcgen" => Some("crypto"),
-        "sqlite3" | "better-sqlite3" | "psycopg2" | "sqlalchemy" | "database/sql" => Some("sql"),
+        "sqlite3" | "better-sqlite3" | "sqlite" | "sqlite3.h" => Some("sql"),
+        "psycopg2" | "asyncpg" | "pg" | "libpq-fe.h" | "postgres" => Some("pg"),
+        "redis" | "ioredis" | "hiredis.h" | "redis.h" => Some("redis"),
+        "grpc" | "grpcio" | "tonic" => Some("grpc"),
+        "pyjwt" | "authlib" | "oauthlib" => Some("auth"),
+        "prometheus_client" | "opentelemetry" | "tracing" => Some("obs"),
+        "sqlalchemy" | "database/sql" | "rusqlite" => Some("sql"),
         "numpy" | "scipy" => Some("ndarray"),
+        "linalg" | "blas" | "lapack" | "eigen3" => Some("linalg"),
+        "pandas" | "polars" => Some("dataframe"),
+        "csv" => Some("csv"),
+        "zlib" | "zlib.h" | "flate2" | "zstd" | "brotli" | "lz4" => Some("compress"),
+        "tarfile" | "zipfile" | "archive.h" | "tar" => Some("archive"),
+        "re" | "regex" | "regex-lite" | "pcre" => Some("regex"),
+        "clap" | "argparse" | "click" | "typer" => Some("sys"),
+        "tokio" | "rayon" | "pthread.h" => Some("sync"),
+        "raft" | "etcd" => Some("cluster"),
         "torch" | "tensorflow" | "jax" | "safetensors" => Some("tensor"),
         "gguf" | "llama_cpp" => Some("gguf"),
         "tensorboard" | "tfevents" => Some("tfevents"),
         "capstone" | "iced" => Some("x86_disasm"),
         "pillow" | "pil" | "sharp" | "jimp" | "cv2" | "image" => Some("image"),
-        "struct" | "binascii" | "msgpack" | "zlib" | "gzip" | "tarfile" => Some("binpack"),
+        "struct" | "binascii" | "msgpack" | "gzip" => Some("binpack"),
         "os" | "sys" | "pathlib" | "shutil" | "tempfile" | "glob" | "subprocess"
         | "platform" | "signal" | "fs-extra" | "pathe" | "upath" | "dotenv" | "libc"
         | "nix" | "rustix" => Some("sysutil"),
-        "re" | "regex" | "regex-lite" | "textwrap" | "difflib" | "string" | "strings"
-        | "picocolors" | "chalk" => Some("strbuf"),
+        "textwrap" | "difflib" | "string" | "strings" | "picocolors" | "chalk" => Some("strbuf"),
         "sha1" | "digest" | "getrandom" => Some("crypto"),
         "socket" | "ws" | "websockets" => Some("net"),
         "threading" | "multiprocessing" | "concurrent" => Some("sync"),
@@ -445,32 +522,24 @@ pub fn scan_repo(
 ) -> Result<ScanReport> {
     let report = analyze::analyze_opts(root, lang)?;
     let std_mods = available_std_modules(std_dir);
+    let usage = crate::lang::usage::extract_repo_usage(root, Some(report.language))
+        .unwrap_or_default();
 
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut usage_by_dep: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for udep in &usage.deps {
+        let hits = udep.called_apis.len().max(udep.files.len()).max(1);
+        *counts.entry(udep.raw_dep.clone()).or_insert(0) += hits;
+        let mut syms: BTreeSet<String> = udep.imported_symbols.iter().cloned().collect();
+        for c in &udep.called_apis {
+            syms.insert(c.symbol.clone());
+        }
+        usage_by_dep.insert(udep.raw_dep.clone(), syms.into_iter().collect());
+    }
     for d in &report.dependencies {
         *counts.entry(d.name.clone()).or_insert(0) += d.used_by.max(1);
     }
-    // Also collect explicit Python/Rust non-builtin imports directly if analyze only had 1-file units.
-    if report.language == Lang::Python {
-        let ws = crate::lang::discover(Lang::Python, root)?;
-        for f in &ws.files {
-            if let Ok(text) = std::fs::read_to_string(root.join(&f.path)) {
-                let facts = crate::lang::scan(Lang::Python, &f.path, &text);
-                for imp in &facts.imports {
-                    if imp.specifier.starts_with('.') {
-                        continue;
-                    }
-                    let top = imp.specifier.split('.').next().unwrap_or(&imp.specifier);
-                    if root.join(format!("{top}.py")).exists()
-                        || root.join(top).join("__init__.py").exists()
-                    {
-                        continue;
-                    }
-                    counts.entry(top.to_string()).or_insert(1);
-                }
-            }
-        }
-    } else if report.language == Lang::Rust {
+    if report.language == Lang::Rust {
         let ws = crate::lang::discover(Lang::Rust, root)?;
         for pkg in &ws.packages {
             for dep in &pkg.deps {
@@ -492,8 +561,24 @@ pub fn scan_repo(
         }
         let mod_ident = normalize_mod_ident(&raw_dep);
         let domain = infer_domain(&raw_dep).to_string();
+        let req_syms = usage_by_dep.get(&raw_dep).cloned().unwrap_or_default();
+
         if let Some(std_target) = map_to_std(&raw_dep, &std_mods) {
             std_count += 1;
+            let std_path = std_dir.join(format!("{}.cl", std_target.trim_start_matches("std/")));
+            let exported = extract_cl_exported_symbols(&std_path);
+            let missing_syms: Vec<String> = if exported.is_empty() {
+                Vec::new()
+            } else {
+                req_syms
+                    .iter()
+                    .filter(|s| {
+                        let base = s.split('.').next().unwrap_or(s);
+                        !exported.contains(base)
+                    })
+                    .cloned()
+                    .collect()
+            };
             entries.push(ModuleEntry {
                 raw_dep,
                 package_name: pkg_slug,
@@ -501,13 +586,28 @@ pub fn scan_repo(
                 domain: "std".into(),
                 status: ResolutionStatus::Std,
                 target: std_target.clone(),
-                path: Some(std_dir.join(format!("{}.cl", std_target.trim_start_matches("std/")))),
+                path: Some(std_path),
                 used_by,
+                required_symbols: req_syms,
+                missing_symbols: missing_syms,
             });
         } else if let Some((existing_dom, existing_path)) =
             find_existing_package(packages_dir, &pkg_slug)
         {
             package_count += 1;
+            let exported = package_exported_symbols(&existing_path);
+            let missing_syms: Vec<String> = if exported.is_empty() {
+                Vec::new()
+            } else {
+                req_syms
+                    .iter()
+                    .filter(|s| {
+                        let base = s.split('.').next().unwrap_or(s);
+                        !exported.contains(base)
+                    })
+                    .cloned()
+                    .collect()
+            };
             entries.push(ModuleEntry {
                 raw_dep,
                 package_name: pkg_slug.clone(),
@@ -517,6 +617,8 @@ pub fn scan_repo(
                 target: format!("packages/{pkg_slug}"),
                 path: Some(existing_path),
                 used_by,
+                required_symbols: req_syms,
+                missing_symbols: missing_syms,
             });
         } else {
             missing_count += 1;
@@ -529,6 +631,8 @@ pub fn scan_repo(
                 target: format!("{CUSTOM_VOLUME_NAME}/{domain}/{pkg_slug}"),
                 path: None,
                 used_by,
+                required_symbols: req_syms.clone(),
+                missing_symbols: req_syms,
             });
         }
     }
@@ -805,6 +909,42 @@ pub fn ensure_modules(
     commit: bool,
     push: bool,
 ) -> Result<EnsureReport> {
+    let specs: Vec<MissingTargetSpec> = targets
+        .iter()
+        .map(|t| MissingTargetSpec {
+            raw_dep: t.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let offline = crate::llm::LlmConfig {
+        provider: crate::llm::LlmProvider::Offline,
+        ..Default::default()
+    };
+    ensure_modules_with_ai(
+        &specs,
+        packages_dir,
+        cl_bin,
+        &offline,
+        None,
+        dry_run,
+        commit,
+        push,
+    )
+}
+
+/// Build and verify missing pure-`.cl` modules (with AI synthesis + `cl check`/`cl run` repair loop
+/// when `llm.is_live()`) and optionally wire them directly into `wire_project` (`src/vendor/` + `cl.toml`).
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_modules_with_ai(
+    targets: &[MissingTargetSpec],
+    packages_dir: &Path,
+    cl_bin: &Path,
+    llm: &crate::llm::LlmConfig,
+    wire_project: Option<&Path>,
+    dry_run: bool,
+    commit: bool,
+    push: bool,
+) -> Result<EnsureReport> {
     let vol_dir = packages_dir.join(CUSTOM_VOLUME_NAME);
     if !dry_run {
         std::fs::create_dir_all(&vol_dir)?;
@@ -812,12 +952,21 @@ pub fn ensure_modules(
     let mut built = Vec::new();
     let mut skipped = Vec::new();
 
-    for raw in targets {
+    for spec in targets {
+        let raw = &spec.raw_dep;
         let pkg_slug = normalize_pkg_slug(raw);
         let mod_ident = normalize_mod_ident(raw);
         let domain = infer_domain(raw).to_string();
 
         if let Some((_dom, existing)) = find_existing_package(packages_dir, &pkg_slug) {
+            if let Some(proj) = wire_project
+                && !dry_run
+            {
+                let src_cand = existing.join("src").join(format!("{mod_ident}.cl"));
+                if src_cand.exists() {
+                    let _ = wire_module_into_project(proj, &pkg_slug, &mod_ident, &src_cand, &existing);
+                }
+            }
             skipped.push(format!("{pkg_slug} (already at {})", existing.display()));
             continue;
         }
@@ -839,6 +988,8 @@ pub fn ensure_modules(
                 already_existed: false,
                 checked: false,
                 test_passed: false,
+                ai_synthesized: llm.is_live(),
+                wired_into: wire_project.map(|p| p.to_path_buf()),
             });
             continue;
         }
@@ -876,18 +1027,40 @@ pub fn ensure_modules(
         std::fs::write(pkg_dir.join("package.zk"), pkg_zk)?;
         std::fs::write(pkg_dir.join("cl.toml"), cl_toml)?;
         std::fs::write(pkg_dir.join("README.md"), readme)?;
-        std::fs::write(
-            &entry_file,
-            generate_module_source(raw, &pkg_slug, &mod_ident, &domain),
-        )?;
-        std::fs::write(
-            &test_file,
-            generate_test_source(&pkg_slug, &mod_ident, &domain),
-        )?;
 
-        run_cl(cl_bin, &[Path::new("check"), &entry_file], "check entry")?;
-        run_cl(cl_bin, &[Path::new("check"), &test_file], "check test")?;
-        run_cl(cl_bin, &[&test_file], "run test")?;
+        let mut ai_used = false;
+        if llm.is_live() {
+            synthesize_and_repair_with_ai(
+                spec,
+                &pkg_slug,
+                &mod_ident,
+                &domain,
+                &entry_file,
+                &test_file,
+                cl_bin,
+                llm,
+            )?;
+            ai_used = true;
+        } else {
+            std::fs::write(
+                &entry_file,
+                generate_module_source(raw, &pkg_slug, &mod_ident, &domain),
+            )?;
+            std::fs::write(
+                &test_file,
+                generate_test_source(&pkg_slug, &mod_ident, &domain),
+            )?;
+            run_cl(cl_bin, &[Path::new("check"), &entry_file], "check entry")?;
+            run_cl(cl_bin, &[Path::new("check"), &test_file], "check test")?;
+            run_cl(cl_bin, &[&test_file], "run test")?;
+        }
+
+        let wired = if let Some(proj) = wire_project {
+            wire_module_into_project(proj, &pkg_slug, &mod_ident, &entry_file, &pkg_dir)?;
+            Some(proj.to_path_buf())
+        } else {
+            None
+        };
 
         built.push(BuiltPackage {
             raw_dep: raw.clone(),
@@ -899,6 +1072,8 @@ pub fn ensure_modules(
             already_existed: false,
             checked: true,
             test_passed: true,
+            ai_synthesized: ai_used,
+            wired_into: wired,
         });
     }
 
@@ -945,6 +1120,138 @@ pub fn ensure_modules(
         built,
         skipped,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn synthesize_and_repair_with_ai(
+    spec: &MissingTargetSpec,
+    pkg_slug: &str,
+    mod_ident: &str,
+    domain: &str,
+    entry_file: &Path,
+    test_file: &Path,
+    cl_bin: &Path,
+    llm: &crate::llm::LlmConfig,
+) -> Result<()> {
+    let syms = if spec.required_symbols.is_empty() {
+        "(general utility module)".to_string()
+    } else {
+        spec.required_symbols.join(", ")
+    };
+    let snippets = if spec.call_snippets.is_empty() {
+        "(none)".to_string()
+    } else {
+        spec.call_snippets.join("\n  ")
+    };
+
+    let init_prompt = format!(
+        "Implement a complete, working, zero-external-C pure Cluster (`.cl`) module `{mod_ident}` \
+         for source library `{}` ({}, domain `{domain}`).\n\
+         Required symbols/APIs used by caller:\n  {syms}\n\
+         Sample call sites from repo:\n  {snippets}\n\n\
+         Produce TWO things in your response cleanly:\n\
+         First ```cl block: complete implementation for `src/{mod_ident}.cl` (must compile standalone with `cl check`).\n\
+         No placeholder TODOs. Also ensure `fn main()` is NOT inside `src/{mod_ident}.cl`.",
+        spec.raw_dep,
+        spec.source_lang.name()
+    );
+    let resp = crate::llm::complete(llm, crate::llm::CLUSTER_SYNTAX_GUIDE, &init_prompt)?;
+    let mut mod_code = resp
+        .cl_code
+        .unwrap_or_else(|| generate_module_source(&spec.raw_dep, pkg_slug, mod_ident, domain));
+
+    let test_prompt = format!(
+        "Write a pure Cluster test file `tests/test_{mod_ident}.cl` that imports `\"../src/{mod_ident}.cl\"` \
+         and tests the exported functions in:\n```cl\n{mod_code}\n```\n\
+         Must have `fn main() -> int:` that calls assertions (`if cond: sys_exit(1)`) and returns `0`."
+    );
+    let test_resp = crate::llm::complete(llm, crate::llm::CLUSTER_SYNTAX_GUIDE, &test_prompt)?;
+    let mut test_code = test_resp
+        .cl_code
+        .unwrap_or_else(|| generate_test_source(pkg_slug, mod_ident, domain));
+
+    // Compile-Test-Repair loop (up to 4 iterations).
+    for attempt in 0..4 {
+        std::fs::write(entry_file, &mod_code)?;
+        std::fs::write(test_file, &test_code)?;
+
+        let check_res = run_cl(cl_bin, &[Path::new("check"), entry_file], "check entry")
+            .and_then(|()| run_cl(cl_bin, &[Path::new("check"), test_file], "check test"))
+            .and_then(|()| run_cl(cl_bin, &[test_file], "run test"));
+
+        match check_res {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 3 => {
+                let fix_prompt = format!(
+                    "The generated Cluster module or its test failed verification:\n{err}\n\n\
+                     Fix `src/{mod_ident}.cl` so it passes `cl check` and `tests/test_{mod_ident}.cl`.\n\
+                     Current `src/{mod_ident}.cl`:\n```cl\n{mod_code}\n```"
+                );
+                if let Ok(fix) =
+                    crate::llm::complete(llm, crate::llm::CLUSTER_SYNTAX_GUIDE, &fix_prompt)
+                    && let Some(new_code) = fix.cl_code
+                {
+                    mod_code = new_code;
+                    if let Ok(tfix) = crate::llm::complete(
+                        llm,
+                        crate::llm::CLUSTER_SYNTAX_GUIDE,
+                        &format!(
+                            "Update `tests/test_{mod_ident}.cl` (importing `\"../src/{mod_ident}.cl\"`) \
+                             to match and verify:\n```cl\n{mod_code}\n```"
+                        ),
+                    ) && let Some(new_test) = tfix.cl_code
+                    {
+                        test_code = new_test;
+                    }
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// Wire a verified pure-`.cl` package directly into `project_dir` (`src/vendor/<mod>.cl` + `cl.toml`).
+pub fn wire_module_into_project(
+    project_dir: &Path,
+    pkg_slug: &str,
+    mod_ident: &str,
+    entry_file: &Path,
+    pkg_dir: &Path,
+) -> Result<()> {
+    let vendor_dir = project_dir.join("src").join("vendor");
+    std::fs::create_dir_all(&vendor_dir)?;
+    let dest = vendor_dir.join(format!("{mod_ident}.cl"));
+    std::fs::copy(entry_file, &dest)
+        .with_context(|| format!("wiring {} into {}", entry_file.display(), dest.display()))?;
+
+    let manifest = project_dir.join("cl.toml");
+    let pkg_path = pkg_dir.to_string_lossy().replace('\\', "/");
+    let dep_line = format!("{pkg_slug} = {{ path = \"{pkg_path}\" }}\n");
+    if manifest.exists() {
+        let mut raw = std::fs::read_to_string(&manifest)?;
+        if !raw.contains(&format!("{pkg_slug} =")) {
+            if !raw.contains("[dependencies]") {
+                raw.push_str("\n[dependencies]\n");
+            }
+            if !raw.ends_with('\n') {
+                raw.push('\n');
+            }
+            raw.push_str(&dep_line);
+            std::fs::write(&manifest, raw)?;
+        }
+    } else {
+        let content = format!(
+            "[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.cl\"\n\n[dependencies]\n{}",
+            project_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("app"),
+            dep_line
+        );
+        std::fs::write(&manifest, content)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -995,6 +1302,84 @@ mod tests {
             assert!(pkg.dir.join("cl.toml").exists());
             assert!(pkg.dir.join("package.zk").exists());
         }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn ai_module_synthesizer_repairs_errors_and_wires_caller_project() {
+        let cl = default_cl_bin();
+        if !cl.exists() {
+            return;
+        }
+        let _guard = crate::llm::lock_mock_for_test();
+        let tmp = crate::app::temp_dir("modules-ai-wire-test").unwrap();
+        let pkgs_dir = tmp.join("packages");
+        let caller_dir = tmp.join("caller_proj");
+        std::fs::create_dir_all(caller_dir.join("src")).unwrap();
+
+        crate::llm::clear_mock_responses();
+        // 1st module attempt: deliberate syntax typo so repair loop triggers.
+        crate::llm::push_mock_response("```cl\nfn mini_add(a: int, b: int) -> int\n    return a + b\n```");
+        // 1st test attempt:
+        crate::llm::push_mock_response("```cl\nimport \"../src/mini_ini.cl\"\nfn main() -> int:\n    return 0\n```");
+        // Repair module attempt (valid Cluster):
+        crate::llm::push_mock_response("```cl\nfn mini_ini_port(default_port: int) -> int:\n    return default_port + 80\n```");
+        // Updated test attempt:
+        crate::llm::push_mock_response("```cl\nimport \"../src/mini_ini.cl\"\nfn main() -> int:\n    if mini_ini_port(8000) != 8080:\n        sys_exit(1)\n    return 0\n```");
+
+        let specs = vec![MissingTargetSpec {
+            raw_dep: "mini_ini".into(),
+            source_lang: Lang::Python,
+            required_symbols: vec!["mini_ini_port".into()],
+            call_snippets: vec!["mini_ini_port(8000)".into()],
+        }];
+        let llm_cfg = crate::llm::LlmConfig {
+            provider: crate::llm::LlmProvider::Mock,
+            model: "mock".into(),
+            endpoint: String::new(),
+            api_key: String::new(),
+            timeout_secs: 10,
+            temperature: 0.0,
+        };
+        let rep = ensure_modules_with_ai(
+            &specs,
+            &pkgs_dir,
+            &cl,
+            &llm_cfg,
+            Some(&caller_dir),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(rep.built.len(), 1);
+        assert!(rep.built[0].ai_synthesized);
+        assert!(rep.built[0].test_passed);
+        assert!(caller_dir.join("src/vendor/mini_ini.cl").exists());
+        assert!(
+            std::fs::read_to_string(caller_dir.join("cl.toml"))
+                .unwrap()
+                .contains("cl-mini-ini =")
+        );
+
+        // Caller project can directly import "vendor/mini_ini" and compile + run!
+        let caller_main = caller_dir.join("src/main.cl");
+        std::fs::write(
+            &caller_main,
+            "import \"vendor/mini_ini\"\nfn main() -> int:\n    put mini_ini_port(8000)\n    return 0\n",
+        )
+        .unwrap();
+        let bin = caller_dir.join("caller.out");
+        let bld = Command::new(&cl)
+            .arg("build")
+            .arg(&caller_main)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        assert!(bld.status.success(), "caller build failed");
+        let out = Command::new(&bin).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "8080");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -403,6 +403,15 @@ const TOOL_META: &[ToolMeta] = &[
         [false, true, false, true],
     ),
     meta("app_drift", "Check app drift", [false, false, true, true]),
+    meta("modules_scan", "Scan Cluster modules", [true, false, true, false]),
+    meta("modules_ensure", "Build missing Cluster modules", [false, false, false, true]),
+    meta("convert_repo", "Convert repo to Cluster", [false, false, false, true]),
+    meta("repair_cl_build", "Repair Cluster build", [false, false, false, true]),
+];
+
+const LANG_VALUES: &[&str] = &[
+    "ts", "python", "c", "cpp", "go", "ruby", "java", "kotlin", "php", "csharp", "powershell",
+    "rust",
 ];
 
 fn tools() -> Value {
@@ -431,7 +440,7 @@ fn tool_schemas() -> Value {
             "description": "Map a repository (TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C# or PowerShell): units, port order (waves), risks with file:line, bridge per unit, dependency-to-crate fit, and `start_here`: the best first ports.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
-                "lang": { "type": "string", "enum": ["ts", "python", "c", "go", "ruby", "java", "kotlin", "php", "csharp", "powershell"], "description": "Source language; detected from the repository when omitted." },
+                "lang": { "type": "string", "enum": LANG_VALUES, "description": "Source language; detected from the repository when omitted." },
                 "whole_app": { "type": "boolean", "description": "Plan a whole-app port: entry points and shape (cli, server, library), every dependency imported or declared with its crate and fit, pieces in port order (units that import each other together), and numbered decisions with a recommended answer for the grilling round." },
             }, "required": ["root"] },
         },
@@ -690,6 +699,45 @@ fn tool_schemas() -> Value {
                 "build": { "type": "string", "description": "Build to check; defaults to rust/app, built with cargo, when it exists." },
                 "timeout": { "type": "integer", "description": "Seconds before a run is killed (default: the one saved by `app record`, 30 seconds unless it was changed)." },
             }, "required": ["repo"] },
+        },
+        {
+            "name": "modules_scan",
+            "description": "Scan repository imports & call sites against Cluster `std/` and `packages/`, listing resolved std/package modules and missing modules + required symbols.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Repository root." },
+                "lang": { "type": "string", "enum": LANG_VALUES },
+            }, "required": ["root"] },
+        },
+        {
+            "name": "modules_ensure",
+            "description": "Synthesize, compile-verify (`cl check` + `cl run`), register in `packages/`, and optionally wire missing Cluster modules directly into a target project.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Repository root." },
+                "pkg": { "type": "array", "items": { "type": "string" } },
+                "wire": { "type": "string", "description": "Target Cluster project dir to wire generated modules into." },
+                "dry_run": { "type": "boolean" },
+            }, "required": ["root"] },
+        },
+        {
+            "name": "convert_repo",
+            "description": "Convert an entire Python, C, C++, or Rust repository via Shared High-Level CIR into a compiled standalone pure-Cluster project (with automatic missing-module synthesis and repair).",
+            "inputSchema": { "type": "object", "properties": {
+                "source": { "type": "string", "description": "Source repository root." },
+                "out": { "type": "string", "description": "Destination Cluster project directory." },
+                "lang": { "type": "string", "enum": LANG_VALUES },
+                "pure_static": { "type": "boolean" },
+                "strict_unsafe": { "type": "boolean" },
+                "dry_run": { "type": "boolean" },
+            }, "required": ["source", "out"] },
+        },
+        {
+            "name": "repair_cl_build",
+            "description": "Run `cl check` on a `.cl` file and automatically invoke the configured AI repair loop on diagnostics.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": { "type": "string", "description": "Path to `.cl` file." },
+                "strict_unsafe": { "type": "boolean" },
+                "max_repairs": { "type": "integer" },
+            }, "required": ["file"] },
         },
     ])
 }
@@ -1287,6 +1335,99 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 timeout_secs,
             })?)?
         }
+        "modules_scan" => {
+            let root = path("root")?;
+            let lang = match args.get("lang") {
+                Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).context("`lang`")?),
+                _ => None,
+            };
+            let sd = crate::modules::default_std_dir();
+            let pd = crate::modules::default_packages_dir();
+            serde_json::to_value(crate::modules::scan_repo(&root, lang, &sd, &pd)?)?
+        }
+        "modules_ensure" => {
+            let root = path("root")?;
+            let pkgs = strings("pkg");
+            let wire = opt_path("wire")?;
+            let dry_run = opt_bool(args, "dry_run")?.unwrap_or(false);
+            let sd = crate::modules::default_std_dir();
+            let pd = crate::modules::default_packages_dir();
+            let cl = crate::modules::default_cl_bin();
+            let scan = crate::modules::scan_repo(&root, None, &sd, &pd)?;
+            let specs: Vec<crate::modules::MissingTargetSpec> = if pkgs.is_empty() {
+                scan.entries
+                    .into_iter()
+                    .filter(|e| e.status == crate::modules::ResolutionStatus::Missing)
+                    .map(|e| crate::modules::MissingTargetSpec {
+                        raw_dep: e.raw_dep,
+                        source_lang: scan.language,
+                        required_symbols: e.required_symbols,
+                        call_snippets: Vec::new(),
+                    })
+                    .collect()
+            } else {
+                pkgs.into_iter()
+                    .map(|p| crate::modules::MissingTargetSpec {
+                        raw_dep: p,
+                        source_lang: scan.language,
+                        ..Default::default()
+                    })
+                    .collect()
+            };
+            serde_json::to_value(crate::modules::ensure_modules_with_ai(
+                &specs,
+                &pd,
+                &cl,
+                &crate::llm::LlmConfig::from_env(),
+                wire.as_deref(),
+                dry_run,
+                false,
+                false,
+            )?)?
+        }
+        "convert_repo" => {
+            let source_repo = path("source")?;
+            let out_dir = path("out")?;
+            let lang = match args.get("lang") {
+                Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).context("`lang`")?),
+                _ => None,
+            };
+            let ir_mode = match args
+                .get("ir_mode")
+                .and_then(|v| v.as_str())
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("cir") => crate::convert::IrMode::Cir,
+                Some("llvm") => crate::convert::IrMode::Llvm,
+                _ => crate::convert::IrMode::Hybrid,
+            };
+            let opts = crate::convert::ConvertOptions {
+                source_repo,
+                out_dir,
+                lang,
+                ir_mode,
+                pure_static: opt_bool(args, "pure_static")?.unwrap_or(false),
+                strict_unsafe: opt_bool(args, "strict_unsafe")?.unwrap_or(false),
+                dry_run: opt_bool(args, "dry_run")?.unwrap_or(false),
+                ..Default::default()
+            };
+            serde_json::to_value(crate::convert::convert_repo(&opts)?)?
+        }
+        "repair_cl_build" => {
+            let file = path("file")?;
+            let strict_unsafe = opt_bool(args, "strict_unsafe")?.unwrap_or(false);
+            let max_repairs = opt_usize(args, "max_repairs")?.unwrap_or(4);
+            let cl = crate::modules::default_cl_bin();
+            let (ok, rounds) = crate::convert::repair_cl_file(
+                &cl,
+                &file,
+                strict_unsafe,
+                &crate::llm::LlmConfig::from_env(),
+                max_repairs,
+            )?;
+            json!({ "ok": ok, "repair_rounds": rounds })
+        }
         #[cfg(test)]
         "test_sleep" => {
             std::thread::sleep(std::time::Duration::from_millis(
@@ -1652,7 +1793,11 @@ mod tests {
                 "app_front_door",
                 "app_wire",
                 "app_lift",
-                "app_drift"
+                "app_drift",
+                "modules_scan",
+                "modules_ensure",
+                "convert_repo",
+                "repair_cl_build"
             ]
         );
         let bad = handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "gate", "arguments": {} } })).unwrap();

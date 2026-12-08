@@ -525,6 +525,42 @@ enum Cmd {
         #[command(subcommand)]
         command: ModulesCmd,
     },
+    /// Convert an entire Python, C, C++, or Rust repository into a standalone pure-Cluster project.
+    Convert {
+        /// Source repository root.
+        #[arg(default_value = ".")]
+        source: PathBuf,
+        /// Destination Cluster project directory.
+        #[arg(long = "out", default_value = "./cluster_out")]
+        out: PathBuf,
+        /// Source language; auto-detected when omitted.
+        #[arg(long, value_enum)]
+        lang: Option<cluster_anything::lang::Lang>,
+        /// LLM mode (`mock`, `offline`, `openai`, `anthropic`, `gemini`, `local`).
+        #[arg(long)]
+        llm_mode: Option<String>,
+        /// IR translation pipeline (`hybrid`, `cir`, `llvm`). Default: `hybrid`.
+        #[arg(long)]
+        ir_mode: Option<String>,
+        /// Override Cluster std/ folder.
+        #[arg(long)]
+        std_dir: Option<PathBuf>,
+        /// Override Cluster packages/ registry folder.
+        #[arg(long)]
+        packages_dir: Option<PathBuf>,
+        /// Build final executable with `--static-pure` zero-libc mode.
+        #[arg(long)]
+        pure_static: bool,
+        /// Enforce `--strict-unsafe` capability/pointer checking.
+        #[arg(long)]
+        strict_unsafe: bool,
+        /// Preview migration plan without writing output files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -573,6 +609,12 @@ enum ModulesCmd {
         /// Push committed volume to git remote (implies `--commit`).
         #[arg(long)]
         push: bool,
+        /// Wire newly built packages directly into this Cluster project (`src/vendor/` + `cl.toml`).
+        #[arg(long)]
+        wire: Option<PathBuf>,
+        /// LLM mode (`mock`, `offline`, `openai`, `anthropic`, `gemini`, `local`).
+        #[arg(long)]
+        llm_mode: Option<String>,
         /// Print machine-readable JSON output.
         #[arg(long)]
         json: bool,
@@ -1827,14 +1869,40 @@ fn run() -> Result<ExitCode> {
             }
         }
         Cmd::Modules { command } => return run_modules(command),
+        Cmd::Convert {
+            source,
+            out,
+            lang,
+            llm_mode,
+            ir_mode,
+            std_dir,
+            packages_dir,
+            pure_static,
+            strict_unsafe,
+            dry_run,
+            json,
+        } => {
+            return run_convert(
+                source,
+                out,
+                lang,
+                llm_mode,
+                ir_mode,
+                std_dir,
+                packages_dir,
+                pure_static,
+                strict_unsafe,
+                dry_run,
+                json,
+            );
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
 
 fn run_modules(command: ModulesCmd) -> Result<ExitCode> {
     use cluster_anything::modules::{
-        ResolutionStatus, default_cl_bin, default_packages_dir, default_std_dir, ensure_modules,
-        scan_repo,
+        ResolutionStatus, default_cl_bin, default_packages_dir, default_std_dir, scan_repo,
     };
     match command {
         ModulesCmd::Scan {
@@ -1876,22 +1944,55 @@ fn run_modules(command: ModulesCmd) -> Result<ExitCode> {
             dry_run,
             commit,
             push,
+            wire,
+            llm_mode,
             json,
         } => {
             let sd = std_dir.unwrap_or_else(default_std_dir);
             let pd = packages_dir.unwrap_or_else(default_packages_dir);
             let cl_bin = default_cl_bin();
-            let targets = if pkg.is_empty() {
-                let scan = scan_repo(&root, lang, &sd, &pd)?;
+            let mut llm_cfg = cluster_anything::llm::LlmConfig::from_env();
+            if let Some(m) = llm_mode.as_deref() {
+                llm_cfg.provider = match m.to_ascii_lowercase().as_str() {
+                    "mock" => cluster_anything::llm::LlmProvider::Mock,
+                    "offline" => cluster_anything::llm::LlmProvider::Offline,
+                    "openai" => cluster_anything::llm::LlmProvider::OpenAi,
+                    "anthropic" => cluster_anything::llm::LlmProvider::Anthropic,
+                    "gemini" => cluster_anything::llm::LlmProvider::Gemini,
+                    _ => cluster_anything::llm::LlmProvider::LocalOpenAi,
+                };
+            }
+            let scan = scan_repo(&root, lang, &sd, &pd)?;
+            let specs: Vec<cluster_anything::modules::MissingTargetSpec> = if pkg.is_empty() {
                 scan.entries
                     .into_iter()
                     .filter(|e| e.status == ResolutionStatus::Missing)
-                    .map(|e| e.raw_dep)
-                    .collect::<Vec<_>>()
+                    .map(|e| cluster_anything::modules::MissingTargetSpec {
+                        raw_dep: e.raw_dep,
+                        source_lang: scan.language,
+                        required_symbols: e.required_symbols,
+                        call_snippets: Vec::new(),
+                    })
+                    .collect()
             } else {
-                pkg
+                pkg.into_iter()
+                    .map(|p| cluster_anything::modules::MissingTargetSpec {
+                        raw_dep: p,
+                        source_lang: scan.language,
+                        ..Default::default()
+                    })
+                    .collect()
             };
-            let report = ensure_modules(&targets, &pd, &cl_bin, dry_run, commit || push, push)?;
+            let report = cluster_anything::modules::ensure_modules_with_ai(
+                &specs,
+                &pd,
+                &cl_bin,
+                &llm_cfg,
+                wire.as_deref(),
+                dry_run,
+                commit || push,
+                push,
+            )?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -1915,6 +2016,77 @@ fn run_modules(command: ModulesCmd) -> Result<ExitCode> {
                     say!("  = skipped {s}");
                 }
             }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_convert(
+    source_repo: PathBuf,
+    out_dir: PathBuf,
+    lang: Option<cluster_anything::lang::Lang>,
+    llm_mode: Option<String>,
+    ir_mode: Option<String>,
+    std_dir: Option<PathBuf>,
+    packages_dir: Option<PathBuf>,
+    pure_static: bool,
+    strict_unsafe: bool,
+    dry_run: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let mut llm_cfg = cluster_anything::llm::LlmConfig::from_env();
+    if let Some(m) = llm_mode.as_deref() {
+        llm_cfg.provider = match m.to_ascii_lowercase().as_str() {
+            "mock" => cluster_anything::llm::LlmProvider::Mock,
+            "offline" => cluster_anything::llm::LlmProvider::Offline,
+            "openai" => cluster_anything::llm::LlmProvider::OpenAi,
+            "anthropic" => cluster_anything::llm::LlmProvider::Anthropic,
+            "gemini" => cluster_anything::llm::LlmProvider::Gemini,
+            _ => cluster_anything::llm::LlmProvider::LocalOpenAi,
+        };
+    }
+    let parsed_ir_mode = match ir_mode.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("cir") | Some("ast") => cluster_anything::convert::IrMode::Cir,
+        Some("llvm") | Some("cl-il") | Some("ir") => cluster_anything::convert::IrMode::Llvm,
+        _ => cluster_anything::convert::IrMode::Hybrid,
+    };
+    let opts = cluster_anything::convert::ConvertOptions {
+        source_repo,
+        out_dir,
+        lang,
+        std_dir: std_dir.unwrap_or_else(cluster_anything::modules::default_std_dir),
+        packages_dir: packages_dir.unwrap_or_else(cluster_anything::modules::default_packages_dir),
+        cl_bin: cluster_anything::modules::default_cl_bin(),
+        llm_cfg,
+        ir_mode: parsed_ir_mode,
+        dry_run,
+        verify: false,
+        pure_static,
+        strict_unsafe,
+        max_repairs: 4,
+    };
+    let report = cluster_anything::convert::convert_repo(&opts)?;
+    if json {
+        say!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        say!(
+            "Converted {} repo -> {} ({} modules, {} waves, check={}, build={})",
+            report.language.name(),
+            report.out_dir.display(),
+            report.modules_converted.len(),
+            report.waves_count,
+            report.check_passed,
+            report.build_passed
+        );
+        if let Some(bin) = &report.compiled_binary {
+            say!("  binary: {}", bin.display());
+        }
+        if !report.synthesized_packages.is_empty() {
+            say!(
+                "  synthesized packages: {}",
+                report.synthesized_packages.join(", ")
+            );
         }
     }
     Ok(ExitCode::SUCCESS)

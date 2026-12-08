@@ -178,10 +178,33 @@ pub fn scan(_path: &str, text: &str) -> FileFacts {
         loc: text.lines().filter(|l| !l.trim().is_empty()).count(),
         ..FileFacts::default()
     };
+    let mut in_block_comment = false;
+    let mut in_raw_str = false;
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
         let line_no = (idx + 1) as u32;
-        if trimmed.starts_with("//") {
+        if in_block_comment {
+            if trimmed.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("/*") {
+            if !trimmed.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        if in_raw_str {
+            if trimmed.contains("\"#") {
+                in_raw_str = false;
+            }
+            continue;
+        }
+        if trimmed.contains("r#\"") && !trimmed.matches("\"#").next().is_some() {
+            in_raw_str = true;
+        }
+        if trimmed.starts_with("//") || trimmed.starts_with('"') {
             continue;
         }
         if trimmed.contains("for ") || trimmed.contains("while ") || trimmed.contains("loop ") {
@@ -197,6 +220,7 @@ pub fn scan(_path: &str, text: &str) -> FileFacts {
         if let Some(rest) = trimmed
             .strip_prefix("use ")
             .or_else(|| trimmed.strip_prefix("pub use "))
+            && (rest.contains("::") || rest.trim_end().ends_with(';'))
         {
             let root = rest
                 .split("::")
@@ -204,7 +228,10 @@ pub fn scan(_path: &str, text: &str) -> FileFacts {
                 .unwrap_or("")
                 .trim()
                 .trim_end_matches(';');
-            if !root.is_empty() && !matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc") {
+            let valid_ident = !root.is_empty()
+                && root.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !root.starts_with(|c: char| c.is_ascii_digit());
+            if valid_ident && !matches!(root, "crate" | "self" | "super" | "std" | "core" | "alloc") {
                 facts.imports.push(Import {
                     specifier: root.to_string(),
                     type_only: false,

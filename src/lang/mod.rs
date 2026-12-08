@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 pub mod c;
+pub mod cpp;
 pub mod csharp;
 pub mod go;
 pub mod java;
@@ -17,6 +18,7 @@ pub mod python;
 pub mod ruby;
 pub mod rust;
 pub mod syntax;
+pub mod usage;
 
 /// Why an export of an overloaded name stays in the original: the bindings name each export by
 /// its name alone, so one name cannot carry several signatures.
@@ -31,6 +33,7 @@ pub enum Lang {
     Ts,
     Python,
     C,
+    Cpp,
     Go,
     Ruby,
     Java,
@@ -47,6 +50,7 @@ impl Lang {
             Self::Ts => "TypeScript/JavaScript",
             Self::Python => "Python",
             Self::C => "C",
+            Self::Cpp => "C++",
             Self::Go => "Go",
             Self::Ruby => "Ruby",
             Self::Java => "Java",
@@ -65,6 +69,7 @@ impl Lang {
             Self::Ts => "npm",
             Self::Python => "PyPI",
             Self::C => "system libraries",
+            Self::Cpp => "C++/system libraries",
             Self::Go => "Go modules",
             Self::Ruby => "gems",
             Self::Java => "Maven",
@@ -193,10 +198,11 @@ impl Lang {
         Some(Self::ALL[best])
     }
 
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::Ts,
         Self::Python,
         Self::C,
+        Self::Cpp,
         Self::Go,
         Self::Ruby,
         Self::Java,
@@ -226,6 +232,7 @@ impl Lang {
             ],
             Self::Python => &["py"],
             Self::C => &["c", "h"],
+            Self::Cpp => &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "ipp"],
             Self::Go => &["go"],
             Self::Ruby => &["rb"],
             Self::Java => &["java"],
@@ -250,6 +257,7 @@ pub fn discover(lang: Lang, root: &Path) -> anyhow::Result<crate::ts::discover::
     match lang {
         Lang::Python => python::discover(root),
         Lang::C => c::discover(root),
+        Lang::Cpp => cpp::discover(root),
         Lang::Go => go::discover(root),
         Lang::Ruby => ruby::discover(root),
         Lang::Java => java::discover(root),
@@ -266,6 +274,7 @@ pub fn scan(lang: Lang, path: &str, text: &str) -> crate::ts::scan::FileFacts {
     match lang {
         Lang::Python => python::scan(text),
         Lang::C => c::scan(text),
+        Lang::Cpp => cpp::scan(text),
         Lang::Go => go::scan(text),
         Lang::Ruby => ruby::scan(text),
         Lang::Java => java::scan(text),
@@ -293,6 +302,7 @@ pub fn resolve(
             python::Resolution::Unresolved => Resolution::Unresolved,
         },
         Lang::C => c::resolve(from, spec, index),
+        Lang::Cpp => cpp::resolve(from, spec, index),
         Lang::Go => go::resolve(spec, index, ws),
         Lang::Ruby => ruby::resolve(from, spec, index, ws),
         Lang::Java => java::resolve(spec, index, ws),
@@ -316,6 +326,7 @@ pub fn exports(
     match lang {
         Lang::Python => python::exports(path, text),
         Lang::C => (c::exports(path, text), Vec::new()),
+        Lang::Cpp => cpp::exports(path, text),
         Lang::Go => (go::exports(path, text), Vec::new()),
         Lang::Ruby => (ruby::exports(path, text), Vec::new()),
         Lang::Java => (java::exports(path, text), Vec::new()),
@@ -332,6 +343,7 @@ pub fn exports(
 pub fn lookup(lang: Lang, name: &str) -> Option<crate::ts::deps::CrateMatch> {
     match lang {
         Lang::C => c::lookup(name),
+        Lang::Cpp => cpp::lookup(name),
         Lang::Go => go::lookup(name),
         Lang::Ruby => ruby::lookup(name),
         Lang::Java => java::lookup(name),
