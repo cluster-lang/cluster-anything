@@ -1,9 +1,34 @@
+# Keep repo pure Cluster (.cl + compiled CLI binaries) — ignore Rust/Cargo & build caches
+src/
+tests/
+*.rs
+Cargo.toml
+Cargo.lock
 target/
-bin/
-*.so
+crates.toml
+hk.pkl
+mise.toml
+
+# Keep compiled binaries tracked in bin/
+bin/*
+!bin/cluster-anything
+!bin/cluster-anything-cl
+
+# Build, test, and OS caches
+.cl_cache/
+.zk_cache/
 __pycache__/
 *.pyc
+*.so
+*.out
+*.o
+*.ll
+*.s
+*.tmp
+*.log
+.DS_Store
 
+# Website build/vendor artifacts
 website/node_modules/
 website/dist/
 website/.void/
